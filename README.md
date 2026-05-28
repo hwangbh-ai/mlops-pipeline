@@ -1,6 +1,6 @@
 # GKE 기반 실시간 HDFS 로그 이상 탐지 MLOps 시스템
 
-본 리포지토리는 **GKE (Google Kubernetes Engine)** 클러스터 환경에서 HDFS 로그를 실시간으로 수집하고, **Apache Flink**와 **Feast (Redis)**를 이용하여 밀리초(ms) 단위로 피처를 처리한 뒤, **KServe**를 활용해 이상 징후를 초저지연으로 탐지하는 **자체 제어형(Self-Managed) MLOps 파이프라인** 구축용 템플릿입니다.
+본 리포지토리는 **GKE (Google Kubernetes Engine)** 클러스터 환경에서 HDFS 로그를 실시간으로 수집하고, **Apache Flink**와 **Feast (Redis)**를 이용하여 밀리초(ms) 단위로 피처를 처리한 뒤, **KServe**를 활용해 이상 징후를 초저지연으로 탐지하며, **Prometheus + Grafana** 통합 관제 모니터링을 지원하는 **자체 제어형(Self-Managed) MLOps 파이프라인** 구축용 템플릿입니다.
 
 ---
 
@@ -16,6 +16,7 @@
 │   ├── flink-cluster.yaml       # PyFlink 구동을 위한 Flink Session Cluster 사양
 │   ├── fluent-bit-config.yaml   # HDFS Daemon 노드 로그 수집용 Fluent-bit DaemonSet
 │   ├── kserve-predictor.yaml    # KServe Custom InferenceService 서빙 정의서
+│   ├── prometheus-grafana.yaml  # 통합 관제 모니터링 Prometheus & Grafana 배포서 (*NEW*)
 │   └── argocd-app.yaml          # GitOps 동기화를 위한 ArgoCD Application 정의서
 ├── flink/
 │   └── hdfs_log_preprocessor.py # 10s Window 실시간 전처리 및 Redis 싱크 PyFlink 코드
@@ -42,6 +43,7 @@
    kubectl create namespace mlops
    kubectl create namespace ml-serving
    kubectl create namespace argocd
+   kubectl create namespace monitoring # 모니터링 네임스페이스 추가 (*NEW*)
    ```
 
 ---
@@ -90,6 +92,9 @@ kubectl apply -f k8s/mlflow-postgres.yaml
 
 # 5. PyFlink 실행용 Flink Cluster 배포
 kubectl apply -f k8s/flink-cluster.yaml
+
+# 6. 통합 모니터링 Prometheus & Grafana 배포 (*NEW*)
+kubectl apply -f k8s/prometheus-grafana.yaml
 ```
 
 ---
@@ -152,17 +157,31 @@ kubectl apply -f k8s/kserve-predictor.yaml
 
 ---
 
-## 🧪 6. 종단간(End-to-End) 파이프라인 연동 테스트
+## 📊 6. 통합 모니터링 대시보드(Grafana) 조회 (*NEW*)
+
+시스템의 전체 인프라 부하 및 모델 예측 성공율, 처리 지연 시간 등을 모니터링합니다.
+
+```bash
+# 1. GKE Grafana 서비스 포트포워딩
+kubectl port-forward svc/grafana-service 3000:80 -n monitoring &
+```
+* **브라우저 접속**: `http://localhost:3000`으로 접속합니다.
+* **기본 로그인 정보**: ID: `admin`, PW: `admin123`
+* **메트릭 관제**: 이미 프로비저닝된 `Prometheus` 데이터소스를 바탕으로 `KServe Predictor Latency`, `Flink Checkpoint Time`, `Redis Memory Usage` 등을 실시간 시각화 대시보드에서 조회할 수 있습니다.
+
+---
+
+## 🧪 7. 종단간(End-to-End) 파이프라인 연동 테스트
 
 정상 및 이상 HDFS 로그 이벤트를 임의 주입하여 전체 파이프라인의 전파 흐름을 실시간 검증합니다.
 
-### Step 6.1: 가상 Kafka Producer 가동
+### Step 7.1: 가상 Kafka Producer 가동
 ```bash
 kubectl run kafka-producer -ti --image=strimzi/kafka:latest-kafka-3.4.0 -n ingestion --rm=true --restart=Never -- \
   bin/kafka-console-producer.sh --bootstrap-server hdfs-kafka-cluster-kafka-bootstrap:9092 --topic hdfs-raw-logs
 ```
 
-### Step 6.2: 실시간 테스트 로그 주입
+### Step 7.2: 실시간 테스트 로그 주입
 아래 로그 데이터를 입력 세션 창에 직접 복사하여 입력해 봅니다.
 
 ```json
@@ -175,7 +194,7 @@ kubectl run kafka-producer -ti --image=strimzi/kafka:latest-kafka-3.4.0 -n inges
 // (연달아 10회 이상 붙여넣기 진행)
 ```
 
-### Step 6.3: 동작 전파 확인
+### Step 7.3: 동작 전파 확인
 1. **Redis 피처 업데이트**: Redis Container에 들어가 피처가 정상 누적되는지 조회합니다.
    ```bash
    kubectl exec -it redis-0 -n processing -- redis-cli hgetall feast_features:node:datanode-05
