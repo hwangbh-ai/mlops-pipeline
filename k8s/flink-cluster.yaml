@@ -1,0 +1,53 @@
+apiVersion: flink.apache.org/v1beta1
+kind: FlinkDeployment
+metadata:
+  name: hdfs-log-flink-cluster
+  namespace: processing
+spec:
+  image: flink:1.17-scala_2.12-java11 # PyFlink 라이브러리가 내장된 기본 이미지
+  flinkVersion: v1_17
+  flinkConfiguration:
+    taskmanager.numberOfTaskSlots: "2"
+    state.backend: rocksdb
+    state.checkpoints.dir: file:///opt/flink/checkpoints
+    state.savepoints.dir: file:///opt/flink/savepoints
+    execution.checkpointing.interval: "5000" # 5초 체크포인트
+  serviceAccount: flink
+  jobManager:
+    resource:
+      cpu: 1.0
+      memory: "2048m"
+    replicas: 1
+  taskManager:
+    resource:
+      cpu: 1.0
+      memory: "2048m"
+    replicas: 2 # 기본 2개의 Worker 구동
+  logConfiguration:
+    "log4j-console.properties": |
+      rootLogger.level = INFO
+      rootLogger.appenderRef.file.ref = LogFile
+      rootLogger.appenderRef.console.ref = ConsoleAppender
+      appender.console.name = ConsoleAppender
+      appender.console.type = Console
+      appender.console.layout.type = PatternLayout
+      appender.console.layout.pattern = %d{yyyy-MM-dd HH:mm:ss,SSS} %-5p %-60c %x - %m%n
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: flink
+  namespace: processing
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: flink-role-binding
+subjects:
+  - kind: ServiceAccount
+    name: flink
+    namespace: processing
+roleRef:
+  kind: ClusterRole
+  name: edit
+  apiGroup: rbac.authorization.k8s.io

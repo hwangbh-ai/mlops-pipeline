@@ -1,0 +1,138 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mlops
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mlflow-postgres-config
+  namespace: mlops
+data:
+  POSTGRES_DB: mlflow_db
+  POSTGRES_USER: mlflow_user
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mlflow-postgres-secret
+  namespace: mlops
+type: Opaque
+data:
+  # Base64 encoded password for 'mlflow_pass'
+  POSTGRES_PASSWORD: bWxmbG93X3Bhc3M=
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mlflow-db
+  namespace: mlops
+spec:
+  ports:
+    - port: 5432
+      targetPort: 5432
+  selector:
+    app: mlflow-db
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mlflow-db
+  namespace: mlops
+spec:
+  serviceName: "mlflow-db"
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mlflow-db
+  template:
+    metadata:
+      labels:
+        app: mlflow-db
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:15-alpine
+          envFrom:
+            - configMapRef:
+                name: mlflow-postgres-config
+            - secretRef:
+                name: mlflow-postgres-secret
+          ports:
+            - containerPort: 5432
+              name: dbport
+          resources:
+            limits:
+              cpu: "1"
+              memory: 2Gi
+            requests:
+              cpu: "500m"
+              memory: 1Gi
+          volumeMounts:
+            - name: db-data
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: db-data
+      spec:
+        accessModes: [ "ReadWriteOnce" ]
+        storageClassName: standard-rwo
+        resources:
+          requests:
+            storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mlflow-tracking-server
+  namespace: mlops
+  labels:
+    app: mlflow-server
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mlflow-server
+  template:
+    metadata:
+      labels:
+        app: mlflow-server
+    spec:
+      containers:
+        - name: mlflow-server
+          image: ghcr.io/mlflow/mlflow:v2.3.1
+          command:
+            - mlflow
+            - server
+            - --host
+            - 0.0.0.0
+            - --port
+            - "5000"
+            - --backend-store-uri
+            - postgresql://mlflow_user:mlflow_pass@mlflow-db.mlops.svc.cluster.local:5432/mlflow_db
+            - --default-artifact-root
+            - gs://hdfs-mlflow-artifacts/models # GCS 버킷 (사용자 환경에 맞게 마운트 또는 로컬 경로 대체 가능)
+          ports:
+            - containerPort: 5000
+              name: mlflowport
+          resources:
+            limits:
+              cpu: "1"
+              memory: 2Gi
+            requests:
+              cpu: "500m"
+              memory: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mlflow-server
+  namespace: mlops
+spec:
+  type: ClusterIP
+  ports:
+    - port: 5000
+      targetPort: 5000
+      name: http
+  selector:
+    app: mlflow-server

@@ -1,0 +1,20 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: hdfs-anomaly-gitops
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: 'https://github.com/my-org/hdfs-anomaly-gitops.git' # 사용자의 GitOps 저장소 주소
+    targetRevision: HEAD
+    path: k8s
+  destination:
+    server: 'https://kubernetes.default.svc'
+    namespace: ml-serving
+  syncPolicy:
+    automated:
+      prune: true      # 리포지토리에서 삭제된 리소스를 GKE에서도 자동 삭제
+      selfHeal: true   # 수동 조작으로 어긋난 GKE 리소스를 Git 기준으로 자동 강제 동기화
+    syncOptions:
+      - CreateNamespace=true # 네임스페이스가 없을 경우 자동 생성

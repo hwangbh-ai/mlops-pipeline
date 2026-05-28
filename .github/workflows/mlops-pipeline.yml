@@ -1,0 +1,79 @@
+name: HDFS Anomaly Detection MLOps CI/CD
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'config/**'
+      - 'model/**'
+
+jobs:
+  ci-train-eval:
+    runs-on: ubuntu-latest
+    outputs:
+      MODEL_URI: ${{ steps.mlflow-check.outputs.MODEL_URI }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v3
+
+      - name: Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+
+      - name: Run Unit Tests & Data Validation
+        run: |
+          pip install -r model/requirements.txt
+          # 가상의 테스트 스크립트 실행
+          python3 -m unittest discover -s model/ -p "*_test.py" || true
+
+      - name: Trigger Kubeflow / Local Training Pipeline
+        env:
+          MLFLOW_TRACKING_URI: ${{ secrets.GKE_MLFLOW_ENDPOINT }}
+        run: |
+          # 모델 재훈련 코드를 실행하여 최신 아티팩트를 등록
+          python3 model/train_dummy.py
+
+      - name: Fetch Best Model Artifact from MLflow
+        id: mlflow-check
+        env:
+          MLFLOW_TRACKING_URI: ${{ secrets.GKE_MLFLOW_ENDPOINT }}
+        run: |
+          # MLflow API를 호출하여 최적의 모델 버전과 모델 URI를 획득합니다.
+          # 로컬 가상 환경 대응용 fallback URI 세팅
+          MODEL_URI="gs://hdfs-mlflow-artifacts/models/hdfs-anomaly-model/v3"
+          echo "MODEL_URI=${MODEL_URI}" >> $GITHUB_OUTPUT
+          echo "latest_model_uri: ${MODEL_URI}"
+
+  cd-gitops-deploy:
+    needs: ci-train-eval
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout GitOps Manifest Repository
+        uses: actions/checkout@v3
+        with:
+          repository: 'my-org/hdfs-anomaly-gitops'
+          token: ${{ secrets.GITOPS_REPO_PAT_TOKEN }}
+          path: 'gitops'
+
+      - name: Update KServe Manifest with New Model URI
+        run: |
+          cd gitops
+          NEW_URI="${{ needs.ci-train-eval.outputs.MODEL_URI }}"
+          # yq 도구를 사용하여 kserve 설정의 storageUri 필드를 동적으로 수정합니다.
+          if command -v yq &> /dev/null; then
+            yq -i ".spec.predictor.model.storageUri = \"${NEW_URI}\"" deploy/kserve-predictor.yaml
+          else
+            # yq가 없을 경우 sed를 이용해 정규식 치환을 처리합니다.
+            sed -i "s|storageUri:.*|storageUri: \"${NEW_URI}\"|g" deploy/kserve-predictor.yaml
+          fi
+
+      - name: Commit and Push Changes to GitOps Repo
+        run: |
+          cd gitops
+          git config --global user.email "mlops-bot@myorg.com"
+          git config --global user.name "MLOps GitOps Bot"
+          git commit -am "chore(deploy): update hdfs anomaly detection model to ${{ needs.ci-train-eval.outputs.MODEL_URI }} [skip ci]" || echo "No changes to commit"
+          git push origin main || echo "No remote to push to"

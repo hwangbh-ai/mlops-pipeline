@@ -1,0 +1,32 @@
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: hdfs-anomaly-detector
+  namespace: ml-serving
+  labels:
+    app: hdfs-anomaly-detection
+spec:
+  predictor:
+    minReplicas: 2
+    maxReplicas: 10
+    scaleTarget: 80 # CPU 사용률 80% 기준 오토스케일링 수행
+    model:
+      modelFormat:
+        name: mlflow # MLflow 모델 포맷 자동 디코딩 지원
+      storageUri: "gs://hdfs-mlflow-artifacts/models/hdfs-anomaly-model/v3" # GitHub Actions가 자동으로 이 경로를 패치합니다.
+      resources:
+        limits:
+          cpu: "2"
+          memory: 4Gi
+        requests:
+          cpu: "1"
+          memory: 2Gi
+      ports:
+        - containerPort: 8080
+          name: http-port
+          protocol: TCP
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ml-serving

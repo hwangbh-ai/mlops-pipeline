@@ -1,0 +1,86 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fluent-bit-config
+  namespace: ingestion
+  labels:
+    k8s-app: fluent-bit
+data:
+  # Configuration files
+  fluent-bit.conf: |
+    [SERVICE]
+        Flush         1
+        Log_Level     info
+        Daemon        off
+        Parsers_File  parsers.conf
+
+    [INPUT]
+        Name              tail
+        Tag               hdfs.logs
+        Path              /var/log/hadoop/hdfs/*.log
+        Parser            hdfs_parser
+        DB                /var/log/fluentbit_hdfs.db
+        Mem_Buf_Limit     50MB
+        Skip_Long_Lines   On
+
+    [OUTPUT]
+        Name            kafka
+        Match           hdfs.logs
+        Brokers         hdfs-kafka-cluster-kafka-bootstrap.ingestion.svc.cluster.local:9092
+        Topics          hdfs-raw-logs
+        Property        compression.codec lz4
+        Property        queue.buffering.max.messages 200000
+
+  parsers.conf: |
+    [PARSER]
+        Name        hdfs_parser
+        Format      regex
+        # HDFS 표준 로그 파싱용 정규식 패턴 (timestamp level node_id message)
+        Regex       ^(?<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}) (?<level>[A-Z]+) (?<node_id>[\w\.\-]+): (?<message>.*)$
+        Time_Key    timestamp
+        Time_Format %Y-%m-%d %H:%M:%S,%L
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: fluent-bit
+  namespace: ingestion
+  labels:
+    k8s-app: fluent-bit-logging
+    version: v1
+spec:
+  selector:
+    matchLabels:
+      k8s-app: fluent-bit-logging
+  template:
+    metadata:
+      labels:
+        k8s-app: fluent-bit-logging
+        version: v1
+    spec:
+      containers:
+        - name: fluent-bit
+          image: fluent/fluent-bit:2.1.4
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 2020
+              name: monitor
+          volumeMounts:
+            - name: varlog
+              mountPath: /var/log
+            - name: fluent-bit-config
+              mountPath: /fluent-bit/etc/
+          resources:
+            limits:
+              cpu: "500m"
+              memory: 256Mi
+            requests:
+              cpu: "100m"
+              memory: 128Mi
+      volumes:
+        - name: varlog
+          hostPath:
+            path: /var/log
+        - name: fluent-bit-config
+          configMap:
+            name: fluent-bit-config
